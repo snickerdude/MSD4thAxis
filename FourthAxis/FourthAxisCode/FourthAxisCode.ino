@@ -35,10 +35,15 @@ const uint16_t ENC_DEB = 10; // 10us debounce delay
 #define KNOB_MULT 2 //knob 1 USING IO 2
 #define KNOB_MODE 25 //knob 2
 
-// pins used for the stepper driver
-#define MOTOR_STP 26
-#define MOTOR_DIR 27
-#define MOTOR_EN 32
+// brake GPIO pin and status flag
+#define BRAKE_SOL 32
+// when pin is driven high brake is released
+// brake_flag = 1 when brake is set
+// brake_flag = 0 when brake is not set and spindle can rotate
+uint8_t brake_flag = 0;
+#define BRAKE_SET 0
+#define BRAKE_RELEASE 1
+
 
 //pin for ESTOP
 #define ESTOP 39
@@ -138,7 +143,7 @@ void setup(){
   pinMode(KNOB_MULT, INPUT);
   pinMode(KNOB_MODE, INPUT);
   digitalWrite(MOTOR_DIR, HIGH);
-  digitalWrite(MOTOR_EN, LOW);
+  setBrake(BRAKE_SET);
   
   analogReadResolution(12);   // match ADC_BITS in the main code (0-4095)
 
@@ -183,6 +188,7 @@ else if (splState == SPL_ACTIVE)
 
   if (params.mode == 0) {
     // HW logic
+    if (brake_flag) setBrake(BRAKE_RELEASE);
     
     uint8_t steps = 10 * pow(2, (params.mult + 1));
     if (Handwheel._direction == 1 && xSemaphoreTake(POS_mutex, MUTEX_TIMEOUT)){
@@ -203,6 +209,8 @@ else if (splState == SPL_ACTIVE)
     */
   } else if (params.mode == 1) {
     // Jog logic
+    if (brake_flag) setBrake(BRAKE_RELEASE);
+
     uint8_t steps = pow(2, (params.mult + 1));
     if (xSemaphoreTake(POS_mutex, MUTEX_TIMEOUT)){
       if (kp.isKeyPressed(K_JOG_CW)) {
@@ -269,11 +277,17 @@ void StepperOutTask(void* Params){
   volatile int32_t steps_remain;
   for(;;) {
     if (xSemaphoreTake(POS_mutex, MUTEX_TIMEOUT)){
+      if (params.estop) TARGET_POS = ACTUAL_POS; // if the estop is pressed the motor will not move
       steps_remain = TARGET_POS - ACTUAL_POS;
       if (steps_remain != 0){
+        if (params.mode == 2 || params.mode == 3){
+          setBrake(BRAKE_RELEASE);
+        }
         int32_t chunk = constrain(steps_remain, -200, 200);
         Stepper.move(chunk);
         ACTUAL_POS += chunk;
+      } else if (params.mode == 2 || params.mode == 3){
+        setBrake(BRAKE_SET);
       }
       xSemaphoreGive(POS_mutex);
     }
@@ -422,7 +436,15 @@ void splineModeUpdate(uint8_t k) {
   }
 }
 
-
+void setBrake(uint8_t set){
+  if (set == BRAKE_SET){
+    digitalWrite(BRAKE_SOL, 0);
+    brake_flag = 1;
+  } else {
+    digitalWrite(BRAKE_SOL, 1);
+    brake_flag = 0;
+  }
+}
 
 //zeroing
 bool handleZeroKeys(uint8_t k) {
